@@ -1,21 +1,11 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
-import torch
 import torch.nn as nn
 
 from .model import SegmentationModel
 from benchmarks import (
-    UNet,
-    DLinkNet,
-    CSNet,
-    BiSeNetV2,
-    DDRNet,
-    PIDNet,
-    SegFormer,
-    ISDNet,
     BENCHMARK_MODELS,
     list_benchmark_models,
 )

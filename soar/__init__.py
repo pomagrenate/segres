@@ -15,11 +15,9 @@ from .engine.validator import BaseValidator
 from .engine.predictor import BasePredictor
 from .losses.composite import SegmentationLoss
 from .data.dataset import SegmentationDataset, collate_fn
-from .data.config import PreprocessConfig
+from .data.preprocess_config import PreprocessConfig
 from .utils.checkpoint import save_checkpoint, load_checkpoint
 from .utils.ema import ModelEMA
-from .utils.metrics import compute_iou, compute_dice, compute_panoptic_quality
-from .utils.rle import binary_mask_to_rle, rle_to_binary_mask
 
 __all__ = [
     "__version__",
@@ -34,9 +32,4 @@ __all__ = [
     "save_checkpoint",
     "load_checkpoint",
     "ModelEMA",
-    "compute_iou",
-    "compute_dice",
-    "compute_panoptic_quality",
-    "binary_mask_to_rle",
-    "rle_to_binary_mask",
 ]

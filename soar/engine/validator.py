@@ -8,21 +8,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List
 from pathlib import Path
 
-from ..models import SegmentationModel
 from ..data import SegmentationDataset, collate_fn
 from ..data.preprocess_config import PreprocessConfig
 from ..losses import SegmentationLoss as CompositeSegmentationLoss
 from ..losses.structure import soft_skeletonize
-
-
-def _extract_boundary(mask: torch.Tensor, d: int = 2) -> torch.Tensor:
-    """Extract morphological contour of binary mask using min-pooling erosion."""
-    kernel_size = 2 * d + 1
-    eroded = -F.max_pool2d(-mask, kernel_size=kernel_size, stride=1, padding=d)
-    return F.relu(mask - eroded)
+from ..evaluation.metrics import extract_boundary
 
 
 class BaseValidator:
@@ -210,8 +203,8 @@ class BaseValidator:
             gt_card = gt.sum(dim=(0, 2, 3))
 
             # Boundary IoU
-            b_pred = _extract_boundary(bin_preds, d=2)
-            b_gt = _extract_boundary(gt, d=2)
+            b_pred = extract_boundary(bin_preds, d=2)
+            b_gt = extract_boundary(gt, d=2)
             b_inter = (b_pred * b_gt).sum(dim=(0, 2, 3))
             b_union = (b_pred + b_gt).clamp_max(1.0).sum(dim=(0, 2, 3))
 

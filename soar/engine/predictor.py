@@ -6,24 +6,15 @@ import time
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.utils.data import DataLoader
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List
 from pathlib import Path
 from tqdm import tqdm
 
-from ..models import SegmentationModel
 from ..data import SegmentationDataset, collate_fn
 from ..data.preprocess_config import PreprocessConfig
 from ..losses.structure import soft_skeletonize
-from ..utils import binary_mask_to_rle
-
-
-def _extract_boundary(mask: torch.Tensor, d: int = 2) -> torch.Tensor:
-    """Extract morphological contour of binary mask using min-pooling erosion."""
-    kernel_size = 2 * d + 1
-    eroded = -F.max_pool2d(-mask, kernel_size=kernel_size, stride=1, padding=d)
-    return F.relu(mask - eroded)
+from ..evaluation.metrics import extract_boundary
 
 
 class BasePredictor:
@@ -50,6 +41,7 @@ class BasePredictor:
         class_names: Optional[Dict[int, str]] = None,
         weights_name: str = "soar",
         preprocess_config: Optional[PreprocessConfig] = None,
+        batch_size: int = 1,
     ):
         self.model = model
         self.data_root = Path(data_root).resolve()
@@ -65,6 +57,7 @@ class BasePredictor:
         self.class_names = class_names or {}
         self.weights_name = weights_name
         self.preprocess_config = preprocess_config
+        self.batch_size = max(1, int(batch_size))
 
         self.model.to(self.device)
         self.model.eval()
@@ -108,7 +101,7 @@ class BasePredictor:
 
         self.dataloader = DataLoader(
             self.dataset,
-            batch_size=1,
+            batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
             pin_memory=(self.device.type == "cuda"),
@@ -237,8 +230,8 @@ class BasePredictor:
                     pred_card = s_pred.sum(dim=(0, 2, 3))
                     gt_card = s_gt.sum(dim=(0, 2, 3))
 
-                    b_pred = _extract_boundary(s_pred)
-                    b_gt = _extract_boundary(s_gt)
+                    b_pred = extract_boundary(s_pred)
+                    b_gt = extract_boundary(s_gt)
                     b_inter = (b_pred * b_gt).sum(dim=(0, 2, 3))
                     b_union = (b_pred + b_gt).clamp_max(1.0).sum(dim=(0, 2, 3))
 
@@ -271,15 +264,23 @@ class BasePredictor:
         # Summary Metrics & Statistics
         avg_latency = float(np.mean(latencies_ms)) if latencies_ms else 0.0
         fps = 1000.0 / avg_latency if avg_latency > 0 else 0.0
+        lat_arr = np.asarray(latencies_ms, dtype=np.float64)
 
         summary: Dict[str, Any] = {
             "model_type": "SOAR",
             "weights_name": self.weights_name,
             "params_m": round(num_params, 2),
             "resolution": f"{self.img_size[0]}x{self.img_size[1]}",
+            "batch_size": self.batch_size,
             "samples_processed": len(self.dataset),
+            "batches_processed": len(latencies_ms),
             "latency_ms": round(avg_latency, 2),
+            "latency_ms_p50": round(float(np.percentile(lat_arr, 50)), 2) if latencies_ms else 0.0,
+            "latency_ms_p95": round(float(np.percentile(lat_arr, 95)), 2) if latencies_ms else 0.0,
+            "latency_ms_min": round(float(lat_arr.min()), 2) if latencies_ms else 0.0,
+            "latency_ms_max": round(float(lat_arr.max()), 2) if latencies_ms else 0.0,
             "fps": round(fps, 1),
+            "throughput_img_per_sec": round((self.batch_size * len(latencies_ms) / max(sum(latencies_ms) / 1000.0, 1e-9)), 1) if latencies_ms else 0.0,
             "classes": self.class_names,
         }
 

@@ -40,3 +40,6 @@ submission.csv
 *.log
 !README.md
 !TODO.md
+
+# Build artifacts
+*.egg-info/

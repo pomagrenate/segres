@@ -3,7 +3,6 @@ from __future__ import annotations
 import numpy as np
 from scipy.ndimage import distance_transform_edt
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
 from .base import BaseLoss

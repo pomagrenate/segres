@@ -40,21 +40,24 @@ SOAR eliminates the training instability common to micro-batch high-resolution p
 
 To evaluate SOAR against established semantic segmentation paradigms under strictly identical conditions ($B=1$, accumulation 8, 50 epochs, unified composite loss, native $1024\times 1024$ resolution), we trained standard U-Net and real-time PIDNet-S on the MAGFiLO solar filament benchmark.
 
-| Model | Architecture Type | Params (M) | FLOPs ($1024^2$) | Test Loss | Test mIoU | Test bIoU | Test clDice | Computational Cost |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **SOAR1-Nano1 (Ours)** | Resolution-Preserving Wavelet | **0.85 M** | **7.16 G** | 0.9342 | 20.67%* | 13.80%* | 22.69%* | **1.0$\times$ (Reference)** |
-| **PIDNet-S** | Three-Branch PID Controller | 3.37 M | 33.75 G | 0.9923 | 20.51% (23.35%*) | 13.65% (14.56%*) | 22.96% (25.27%*) | **4.7$\times$ FLOPs (4.0$\times$ params)** |
-| **U-Net** | Classical Encoder-Decoder | 17.26 M | 1279.77 G | **0.9323** | **21.73%** | **16.69%** | **31.43%** | **178.7$\times$ FLOPs (20.3$\times$ params)** |
+**Validation split (141 samples)** — metrics computed on the held-out validation split used for model selection:
 
-> \* *Evaluated on standardized validation split (141 samples); SOAR1-Nano1 achieves 15.52% mIoU / 10.08% bIoU / 13.85% clDice on the 180-sample test split.*  
-> **PIDNet-S Test Breakdown (180 samples, $1024\times 1024$):**  
-> - **Overall Metrics:** Loss = `0.9923` (Val: `0.9460`), mIoU = `20.51%` (Val: `23.35%`), Dice = `33.83%` (Val: `37.64%`), Precision = `24.89%`, Recall = `53.29%`, bIoU = `13.65%` (Val: `14.56%`), clDice = `22.96%` (Val: `25.27%`)  
-> - **Per-Class IoU:** Left Filament = `21.02%` | Right Filament = `25.41%` | Unidentifiable Filament = `15.10%`  
-> - **Efficiency Trade-off:** PIDNet-S serves as a strong real-time baseline (3.37M params, 33.75 GFLOPs). However, SOAR1-Nano1 matches its centerline topological connectivity (22.69% vs. 22.96% clDice) and boundary preservation while requiring **4.7$\times$ lower compute** (7.16 G vs. 33.75 GFLOPs) and **4.0$\times$ fewer parameters** (0.85 M vs. 3.37 M).  
-> **U-Net Test Breakdown (180 samples, $1024\times 1024$):**  
-> - **Overall Metrics:** Loss = `0.9323`, mIoU = `21.73%`, Dice = `35.43%`, Precision = `25.80%`, Recall = `57.00%`, bIoU = `16.69%`, clDice = `31.43%`  
-> - **Per-Class IoU:** Left Filament = `22.67%` | Right Filament = `27.23%` | Unidentifiable Filament = `15.29%`  
-> - **Efficiency Trade-off:** U-Net achieves a marginal $+1.22\%$ mIoU gain over PIDNet-S and $+1.06\%$ over SOAR1-Nano1, but demands **178.7$\times$ more FLOPs** ($1279.77$ G vs. $7.16$ G) and **20.3$\times$ more parameters** ($17.26$ M vs. $0.85$ M). SOAR1-Nano1 operates comfortably on edge/embedded devices in real-time while preserving fine curvilinear geometry.
+| Model | Architecture Type | Params (M) | FLOPs ($1024^2$) | Val Loss | Val mIoU | Val bIoU | Val clDice |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **SOAR1-Nano1 (Ours)** | Resolution-Preserving Wavelet | **0.85 M** | **7.16 G** | 0.9342 | 20.67%* | 13.80%* | 22.69%* |
+| **PIDNet-S** | Three-Branch PID Controller | 3.37 M | 33.75 G | 0.9460 | 23.35% | 14.56% | 25.27% |
+| **U-Net** | Classical Encoder-Decoder | 17.26 M | 1279.77 G | — | — | — | — |
+
+**Test split (180 samples)** — final metrics computed once on the untouched test split *after* training; never used for checkpoint selection:
+
+| Model | Test Loss | Test mIoU | Test Dice | Test bIoU | Test clDice | Per-Class IoU (L / R / Unid.) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **SOAR1-Nano1 (Ours)** | — | 15.52% | — | 10.08% | 13.85% | — |
+| **PIDNet-S** | 0.9923 | 20.51% | 33.83% | 13.65% | 22.96% | 21.02% / 25.41% / 15.10% |
+| **U-Net** | **0.9323** | **21.73%** | **35.43%** | **16.69%** | **31.43%** | 22.67% / 27.23% / 15.29% |
+
+> \* *SOAR1-Nano1 validation numbers are reported on the 141-sample validation split; its test-split numbers (180 samples, $1024\times 1024$) are 15.52% mIoU / 10.08% bIoU / 13.85% clDice. Validation and test metrics are never substituted for one another.*  
+> **Efficiency Trade-off:** PIDNet-S serves as a strong real-time baseline (3.37M params, 33.75 GFLOPs). SOAR1-Nano1 operates with **4.7$\times$ lower compute** (7.16 G vs. 33.75 GFLOPs) and **4.0$\times$ fewer parameters** (0.85 M vs. 3.37 M). U-Net achieves marginally higher test mIoU but demands **178.7$\times$ more FLOPs** ($1279.77$ G vs. $7.16$ G) and **20.3$\times$ more parameters** ($17.26$ M vs. $0.85$ M).
 
 ### Qualitative Comparison: Thin Structure & Bifurcation Fidelity
 
@@ -167,6 +170,122 @@ python cli.py predict \
     --img-size 1024 1024 \
     --device cuda
 ```
+
+---
+
+## Research Engineering: Monitoring, Tracking & Evaluation
+
+Every `train` run now produces a **unique, self-describing experiment directory** — runs never overwrite each other.
+
+### Experiment directory layout
+
+```
+checkpoints/<model_name>/<run_id>/          # run_id = YYYYMMDD_HHMMSS_<rand>
+├── experiment.yaml          # resolved config, model cfg, dataset fingerprint,
+│                            #   seed, git commit + dirty flag, timestamps
+├── environment.json         # python/torch/CUDA/CUDA-device versions, hardware
+├── experiment_summary.json  # ended_at, best metrics, checkpoint refs
+├── metrics.jsonl / .csv     # per-iteration + per-epoch metrics (train/val/gpu/amp)
+├── history.json             # full epoch history (also embedded in checkpoints)
+├── tensorboard/             # optional TensorBoard events (--no-tensorboard to disable)
+├── last.pt / best.pt / epoch_*.pt
+└── val_visualizations/
+```
+
+### Reproducibility flags
+
+```bash
+python cli.py train --model configs/models/soar_nano1.yaml --data ... \
+    --seed 42 \
+    --experiment-name "soar-nano-filament" \
+    --experiment-group "seed_sweep" \
+    --tags "dataset=magfilo,split=official" \
+    --iter-log-interval 50 --gpu-log-interval 50
+```
+
+`--seed` seeds torch/numpy/python/CUDA. `--experiment-group` + `--parent-experiment` record lineage for ablations and multi-seed studies.
+
+### Checkpointing & resume
+
+Checkpoints are written **atomically** (temp file + rename) and store model, optimizer, scheduler, EMA, AMP scaler, **RNG states**, resolved config, history and best metrics (`format_version=2`).
+
+```bash
+# Resume the most recent run for this model (restores full training state)
+python cli.py train --model configs/models/soar_nano1.yaml --data ... --resume latest
+
+# Or point at a specific checkpoint / experiment dir
+python cli.py train ... --resume checkpoints/soar_nano1/<run_id>/last.pt
+
+# Verify integrity before use
+python cli.py verify-checkpoint --weights checkpoints/.../best.pt --model soar_nano1
+```
+
+### Monitoring
+
+Per-iteration logs record loss, LR, gradient norm, iter time, samples/sec, GPU memory (allocated/reserved/peak), AMP scale/growth tracker and NaN/Inf counters. NaN/Inf losses automatically skip the optimizer step. View with `tensorboard --logdir checkpoints/<model>/<run_id>/tensorboard` or read `metrics.jsonl`/`metrics.csv` directly.
+
+### Full evaluation report (`eval`)
+
+```bash
+python cli.py eval \
+    --weights checkpoints/soar_nano1/<run_id>/best.pt \
+    --data "/path/to/dataset" --split test \
+    --out-dir eval_output --error-analysis
+```
+
+Produces `eval.json` (aggregate + per-class + confusion matrix + per-image rows), `eval_classes.csv`, `eval_per_image.csv`, and optionally FP/FN maps plus best/worst sample strips. mIoU/Dice/Precision/Recall/bIoU/clDice are accumulated as dataset-level counts — never averaged per-batch. Classes with zero GT are excluded from mIoU by default (`--include-absent-classes` to change).
+
+### Dataset validation (`check-data`)
+
+```bash
+python cli.py check-data --data data.yaml --splits train,val,test --out report.md
+```
+
+Checks missing pairs, unreadable images/masks, dimension mismatches, invalid class IDs, empty masks, class histograms, duplicates and cross-split leakage, and verifies image/mask augmentation synchronization (nearest-neighbor masks, no interpolated class IDs).
+
+### Profiling (`profile`)
+
+```bash
+python cli.py profile --model configs/models/soar_nano1.yaml \
+    --img-size 1024 1024 --batch-size 1 --iters 20 --warmup 5 --device cuda
+```
+
+Reports params, model size, FLOPs (PyTorch FlopCounterMode convention), mean/p50/p95 latency, throughput and peak memory, plus a full environment/methodology record so results are comparable across conditions.
+
+### Robustness (`robustness`)
+
+```bash
+python cli.py robustness --weights .../best.pt --data ... --split val \
+    --perturbations gaussian_noise_0.05,blur_sigma1,contrast_1.2,jpeg_q50,resolution_0.5
+```
+
+Evaluates mIoU/mDice/bIoU/clDice under controlled perturbations (noise, blur, brightness/contrast, JPEG artifacts, resolution) and reports per-perturbation deltas relative to the clean baseline. Kept separate from standard benchmark results.
+
+### Multi-seed aggregation (`aggregate`)
+
+```bash
+python cli.py aggregate --checkpoint-dir checkpoints --group seed_sweep
+```
+
+Computes mean/std/min/max across all runs tagged with `--experiment-group`. Single-run groups are explicitly flagged; descriptive statistics only — no significance claims.
+
+### Ablation studies (`ablate`)
+
+```bash
+python cli.py ablate --model configs/models/soar_nano1.yaml --out-dir ablations/soar_nano1
+```
+
+Generates validated YAML variants (module swaps within the same registry kind, arg/repeat overrides). Train each variant under a shared `--experiment-group` and compare via `aggregate`.
+
+### Inference extras
+
+`predict` supports `--batch-size N` and latency percentiles (p50/p95) in `summary.json`. Optional ONNX export + parity check:
+
+```bash
+python cli.py predict --weights ... --data ... --export-onnx model.onnx --onnx-imgsz 1024 1024
+```
+
+ONNX requires optional `onnx` + `onnxruntime` packages (not core dependencies); parity is verified on logits within documented tolerances.
 
 ---
 

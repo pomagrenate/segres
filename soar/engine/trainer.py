@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import random
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import warnings
@@ -9,6 +10,7 @@ import warnings
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn as nn
@@ -18,10 +20,10 @@ from torch.utils.data.distributed import DistributedSampler
 from tqdm import tqdm
 
 from ..data import SegmentationDataset, collate_fn, DatasetConfig
-from ..data.config import PreprocessConfig
+from ..data.preprocess_config import PreprocessConfig
 from .validator import BaseValidator
 from ..losses import SegmentationLoss as CompositeSegmentationLoss
-from ..models import SegmentationModel, build_model
+from ..models import build_model
 from ..utils import (
     DeviceSelection,
     ModelEMA,
@@ -33,6 +35,29 @@ from ..utils import (
     format_latex_row_table1,
     format_latex_row_table2,
 )
+from ..utils.checkpoint import get_rng_states, verify_checkpoint
+from ..utils.experiment import (
+    ExperimentContext,
+    create_experiment_dir,
+    dataset_fingerprint,
+    finalize_experiment,
+    resolve_model_config,
+)
+from ..utils.monitoring import (
+    MetricLogger,
+    TensorBoardLogger,
+    TrainingMonitor,
+    amp_scaler_state,
+)
+
+
+def _asdict_safe(obj: Any) -> Any:
+    """dataclasses.asdict with a defensive fallback for non-dataclass objects."""
+    from dataclasses import asdict, is_dataclass
+    try:
+        return asdict(obj) if is_dataclass(obj) else dict(obj)
+    except Exception:
+        return {"repr": repr(obj)}
 
 
 class BaseTrainer:
@@ -76,6 +101,15 @@ class BaseTrainer:
         augment: bool = True,
         samples: Optional[int] = None,
         cache_ram: bool = False,
+        seed: Optional[int] = None,
+        experiment_name: Optional[str] = None,
+        experiment_group: Optional[str] = None,
+        parent_experiment: Optional[str] = None,
+        tags: Optional[Dict[str, str]] = None,
+        iter_log_interval: int = 50,
+        gpu_log_interval: int = 50,
+        tensorboard: bool = True,
+        experiment_dir: Optional[str] = None,
     ):
 
         self.model_cfg = model_cfg
@@ -117,6 +151,7 @@ class BaseTrainer:
             self.model_name = "soar"
 
         base_ckpt = Path(checkpoint_dir)
+        self.checkpoint_root = base_ckpt
         if base_ckpt.name.lower() != self.model_name.lower():
             self.checkpoint_dir = base_ckpt / self.model_name
         else:
@@ -148,6 +183,21 @@ class BaseTrainer:
         self.augment = augment
         self.samples = samples
         self.cache_ram = bool(cache_ram)
+
+        # Reproducibility / experiment tracking
+        self.seed = seed
+        self.experiment_name = experiment_name
+        self.experiment_group = experiment_group
+        self.parent_experiment = parent_experiment
+        self.tags = dict(tags or {})
+        self.iter_log_interval = max(1, int(iter_log_interval))
+        self.gpu_log_interval = max(1, int(gpu_log_interval))
+        self.tensorboard_enabled = bool(tensorboard)
+        self._explicit_experiment_dir = experiment_dir
+        self.experiment: Optional[ExperimentContext] = None
+        self.metric_logger: Optional[MetricLogger] = None
+        self.tb_logger: Optional[TensorBoardLogger] = None
+        self.monitor: Optional[TrainingMonitor] = None
 
         # Distributed training setup
         self.use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
@@ -186,6 +236,9 @@ class BaseTrainer:
         self.best_epoch = 0
         self.best_metrics: Dict[str, float] = {}
 
+        self._apply_seed()
+        self._setup_experiment()
+        self._setup_monitoring()
         self._setup_directories()
         self._setup_model()
         self._setup_optimizer()
@@ -197,8 +250,150 @@ class BaseTrainer:
         self._setup_amp()
         self._load_checkpoint()
 
+    def _apply_seed(self) -> None:
+        """Seed all RNGs when an explicit seed is provided."""
+        if self.seed is None:
+            return
+        seed = int(self.seed)
+        random.seed(seed)
+        np.random.seed(seed % (2**32))
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+
+    def _resolved_config_dict(self) -> Dict[str, Any]:
+        """Snapshot of every user-facing training setting for reproducibility."""
+        return {
+            "model_cfg": str(self.model_cfg) if not isinstance(self.model_cfg, nn.Module) else repr(self.model_cfg),
+            "data_root": str(self.data_root),
+            "dataset_config": {
+                "root": str(getattr(self.dataset_cfg, "root_path", "")),
+                "train_images": str(getattr(self.dataset_cfg, "train_images", None)) if getattr(self.dataset_cfg, "train_images", None) else None,
+                "val_images": str(getattr(self.dataset_cfg, "val_images", None)) if getattr(self.dataset_cfg, "val_images", None) else None,
+                "nc": getattr(self.dataset_cfg, "nc", None),
+                "names": {str(k): v for k, v in (getattr(self.dataset_cfg, "names", None) or {}).items()},
+                "annotations": {k: str(v) for k, v in (getattr(self.dataset_cfg, "annotation_files", None) or {}).items() if v},
+                "masks": {k: str(v) for k, v in (getattr(self.dataset_cfg, "mask_dirs", None) or {}).items() if v},
+            },
+            "img_size": list(self.img_size),
+            "batch_size": self.batch_size,
+            "accumulate_grad_batches": self.accumulate_grad_batches,
+            "epochs": self.epochs,
+            "lr": self.lr,
+            "weight_decay": self.weight_decay,
+            "device_requested": self.device_selection.requested,
+            "device_resolved": str(self.device),
+            "val_split": self.val_split,
+            "num_workers": self.num_workers,
+            "use_amp": self.use_amp,
+            "use_ema": self.use_ema,
+            "ema_decay": self.ema_decay,
+            "grad_clip": self.grad_clip,
+            "save_interval": self.save_interval,
+            "log_interval": self.log_interval,
+            "iter_log_interval": self.iter_log_interval,
+            "gpu_log_interval": self.gpu_log_interval,
+            "resume": self.resume,
+            "in_channels": self.in_channels,
+            "num_classes": self.num_classes,
+            "class_names": {str(k): v for k, v in (self.class_names or {}).items()},
+            "annotation_file": self.annotation_file,
+            "balance_sampler": self.balance_sampler,
+            "positive_ratio": self.positive_ratio,
+            "sampler_mode": self.sampler_mode,
+            "loss": self.loss_type,
+            "loss_cfg": self.loss_cfg,
+            "augment": self.augment,
+            "samples": self.samples,
+            "cache_ram": self.cache_ram,
+            "seed": self.seed,
+            "preprocess_config": (
+                {
+                    "canonical": _asdict_safe(self.preprocess_config.canonical),
+                    "geometric": _asdict_safe(self.preprocess_config.geometric),
+                    "appearance": _asdict_safe(self.preprocess_config.appearance),
+                }
+                if self.preprocess_config is not None
+                else None
+            ),
+        }
+
+    def _setup_experiment(self) -> None:
+        """Create the unique experiment directory and persist metadata."""
+        if self._explicit_experiment_dir:
+            exp_dir = Path(self._explicit_experiment_dir)
+            exp_dir.mkdir(parents=True, exist_ok=True)
+            from ..utils.experiment import ExperimentContext
+            self.experiment = ExperimentContext(
+                run_id=exp_dir.name,
+                experiment_dir=exp_dir,
+                experiment_name=self.experiment_name,
+                experiment_group=self.experiment_group,
+                parent_experiment=self.parent_experiment,
+                tags=self.tags,
+                seed=self.seed,
+                resolved_config=self._resolved_config_dict(),
+                model_config=resolve_model_config(self.model_cfg),
+                dataset_info=dataset_fingerprint(self.data_root, self.annotation_file),
+            )
+        else:
+            if self.use_ddp and self.rank != 0:
+                # Non-zero ranks wait for rank 0 to publish the experiment dir.
+                import time as _time
+                marker = self.checkpoint_dir
+                deadline = _time.time() + 120
+                while _time.time() < deadline:
+                    runs = [d for d in marker.glob("*") if d.is_dir() and (d / "experiment.yaml").exists()] if marker.exists() else []
+                    if runs:
+                        newest = max(runs, key=lambda d: d.stat().st_mtime)
+                        self.experiment = ExperimentContext(
+                            run_id=newest.name,
+                            experiment_dir=newest,
+                        )
+                        break
+                    _time.sleep(0.5)
+                if self.experiment is None:
+                    raise RuntimeError("Timed out waiting for rank 0 to create the experiment directory.")
+            else:
+                self.experiment = create_experiment_dir(
+                    checkpoint_dir=self.checkpoint_dir,
+                    model_name=None,
+                    experiment_name=self.experiment_name,
+                    experiment_group=self.experiment_group,
+                    parent_experiment=self.parent_experiment,
+                    tags=self.tags,
+                    seed=self.seed,
+                    resolved_config=self._resolved_config_dict(),
+                    model_cfg=self.model_cfg,
+                    dataset_info=dataset_fingerprint(self.data_root, self.annotation_file),
+                )
+
+        # All run artifacts now live inside the unique experiment directory.
+        # self.checkpoint_dir was <base>/<model>; point it at the run dir so
+        # last.pt/best.pt/results.csv etc. are per-experiment.
+        self.checkpoint_base = self.checkpoint_dir
+        self.checkpoint_dir = self.experiment.experiment_dir
+        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        (self.checkpoint_dir / "val_visualizations").mkdir(parents=True, exist_ok=True)
+
+        if self.rank == 0 and self.experiment is not None:
+            print(f"[Experiment] Run dir: {self.experiment.experiment_dir} (id={self.experiment.run_id})")
+
+    def _setup_monitoring(self) -> None:
+        """Initialize metric loggers and the training monitor."""
+        exp_dir = self.checkpoint_dir
+        self.metric_logger = MetricLogger(exp_dir, enabled=(self.rank == 0))
+        self.tb_logger = TensorBoardLogger(exp_dir / "tensorboard", enabled=(self.tensorboard_enabled and self.rank == 0))
+        if self.rank == 0 and not self.tb_logger.enabled and self.tensorboard_enabled:
+            print("[Monitoring] TensorBoard unavailable; JSONL/CSV logging still active.")
+        self.monitor = TrainingMonitor(
+            device=self.device,
+            log_interval_iters=self.iter_log_interval,
+            gpu_log_interval_iters=self.gpu_log_interval,
+        )
+
     def _setup_directories(self):
-        """Create checkpoint directories."""
+        """Create checkpoint directories (legacy hook; experiment dir already exists)."""
         if self.rank == 0:
             self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
             (self.checkpoint_dir / "val_visualizations").mkdir(parents=True, exist_ok=True)
@@ -429,29 +624,85 @@ class BaseTrainer:
             else None
         )
 
+    def _resolve_latest_checkpoint(self) -> Optional[Path]:
+        """Find the most recent checkpoint for this model across experiment dirs.
+
+        Searches ``<checkpoint_root>/<model_name>/*/last.pt`` first (new layout),
+        then legacy flat ``<checkpoint_root>/<model_name>/*.pt``.
+        """
+        candidates: List[Path] = []
+        model_dir = self.checkpoint_root / self.model_name
+        if model_dir.exists():
+            for run_dir in model_dir.iterdir():
+                if run_dir.is_dir():
+                    last = run_dir / "last.pt"
+                    if last.exists():
+                        candidates.append(last)
+            # legacy flat layout
+            candidates.extend(model_dir.glob("*.pt"))
+        # also allow explicit checkpoint_dir already pointing at a run dir
+        if self.checkpoint_dir.exists() and self.checkpoint_dir != model_dir:
+            candidates.extend(self.checkpoint_dir.glob("*.pt"))
+        if not candidates:
+            return None
+        return max(candidates, key=lambda p: (p.stat().st_mtime, p.stat().st_size))
+
     def _load_checkpoint(self):
         self.start_epoch = 0
         self.best_loss = float("inf")
 
-        if self.resume:
-            chk_path = Path(self.resume)
-            if chk_path == Path("last"):
-                all_chk = list(self.checkpoint_dir.glob("*.pt"))
-                chk_path = max(all_chk, key=os.path.getctime) if all_chk else (self.checkpoint_dir / "last.pt")
+        if not self.resume:
+            return
 
-            if chk_path.exists():
-                raw_model = self.model.module if self.use_ddp else self.model
-                info = load_checkpoint(
-                    filepath=str(chk_path),
-                    model=raw_model,
-                    optimizer=self.optimizer,
-                    ema_model=self.ema,
-                    scheduler=self.scheduler,
-                    scaler=self.scaler,
-                    device=str(self.device),
+        chk_path = Path(self.resume)
+        if str(self.resume).lower() in ("last", "latest"):
+            resolved = self._resolve_latest_checkpoint()
+            chk_path = resolved if resolved is not None else (self.checkpoint_dir / "last.pt")
+
+        if chk_path.exists():
+            report = verify_checkpoint(str(chk_path), model=None)
+            if not report["ok"]:
+                print(f"[Checkpoint] Warning: integrity check reported issues for {chk_path}: {report['errors']}")
+            raw_model = self.model.module if self.use_ddp else self.model
+            info = load_checkpoint(
+                filepath=str(chk_path),
+                model=raw_model,
+                optimizer=self.optimizer,
+                ema_model=self.ema,
+                scheduler=self.scheduler,
+                scaler=self.scaler,
+                device=str(self.device),
+                restore_rng=True,
+                rng_device=self.device,
+            )
+            self.start_epoch = int(info.get("epoch", 0)) + 1
+            self.best_loss = float(info.get("loss", float("inf")))
+
+            # Restore training history / best metrics when stored in the checkpoint
+            if info.get("history"):
+                try:
+                    for k, v in info["history"].items():
+                        if k in self.history and isinstance(v, list):
+                            self.history[k] = list(v)
+                except Exception:
+                    pass
+            if info.get("best_metrics"):
+                try:
+                    self.best_metrics = dict(info["best_metrics"])
+                except Exception:
+                    pass
+            if info.get("best_epoch") is not None:
+                try:
+                    self.best_epoch = int(info["best_epoch"])
+                except Exception:
+                    pass
+            if self.rank == 0:
+                print(
+                    f"[Checkpoint] Resumed from {chk_path} at epoch {self.start_epoch} "
+                    f"(best_loss={self.best_loss:.5f}, rng={'restored' if 'rng_states' in (info.get('checkpoint') or {}) else 'n/a'})"
                 )
-                self.start_epoch = info["epoch"] + 1
-                self.best_loss = info["loss"]
+        elif self.rank == 0:
+            print(f"[Checkpoint] Warning: resume path not found: {chk_path}. Starting from scratch.")
 
     @staticmethod
     def _ensure_4d_tensor(x: torch.Tensor) -> torch.Tensor:
@@ -482,7 +733,12 @@ class BaseTrainer:
         self.optimizer.zero_grad(set_to_none=True)
         raw_model = self.model.module if self.use_ddp else self.model
 
+        if self.monitor is not None:
+            self.monitor.on_epoch_start()
+
         for i, batch in enumerate(iterator):
+            if self.monitor is not None:
+                self.monitor.on_iteration_start()
             images = self._ensure_4d_tensor(batch["image"].to(self.device, non_blocking=True))
             valid_masks = self._ensure_4d_tensor(batch["valid_mask"].to(self.device, non_blocking=True))
             masks = self._ensure_4d_tensor(batch["mask"].to(self.device, non_blocking=True))
@@ -490,6 +746,7 @@ class BaseTrainer:
             is_accumulating = ((i + 1) % self.accumulate_grad_batches != 0) and ((i + 1) != n_batches)
             sync_context = self.model.no_sync() if (self.use_ddp and is_accumulating) else contextlib.nullcontext()
 
+            loss_finite = True
             with sync_context:
                 with torch.amp.autocast(
                     device_type=self.device.type,
@@ -499,30 +756,62 @@ class BaseTrainer:
                     loss, loss_parts = self.criterion(preds, masks, valid_masks, epoch)
                     scaled_loss = loss / self.accumulate_grad_batches
 
-                if self.use_amp and self.scaler is not None:
-                    self.scaler.scale(scaled_loss).backward()
-                else:
-                    scaled_loss.backward()
+                # NaN/Inf guard: skip the optimizer step for non-finite losses
+                if self.monitor is not None:
+                    loss_finite = self.monitor.check_loss_finite(loss)
+                elif not bool(torch.isfinite(loss.detach()).all()):
+                    loss_finite = False
 
-            if not is_accumulating:
+                if loss_finite:
+                    if self.use_amp and self.scaler is not None:
+                        self.scaler.scale(scaled_loss).backward()
+                    else:
+                        scaled_loss.backward()
+
+            stepped = False
+            step_grad_norm: Optional[float] = None
+            if loss_finite and not is_accumulating:
                 if self.use_amp and self.scaler is not None:
                     self.scaler.unscale_(self.optimizer)
-                    torch.nn.utils.clip_grad_norm_(raw_model.parameters(), max_norm=self.grad_clip)
+                    gn = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), max_norm=self.grad_clip)
+                    step_grad_norm = float(gn.detach().float().item()) if torch.is_tensor(gn) else float(gn)
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
                 else:
-                    torch.nn.utils.clip_grad_norm_(raw_model.parameters(), max_norm=self.grad_clip)
+                    gn = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), max_norm=self.grad_clip)
+                    step_grad_norm = float(gn.detach().float().item()) if torch.is_tensor(gn) else float(gn)
                     self.optimizer.step()
+                stepped = True
 
                 self.optimizer.zero_grad(set_to_none=True)
 
                 if self.ema is not None:
                     self.ema.update(raw_model)
 
-            loss_val = loss.item()
-            total_loss += loss_val
+            if self.monitor is not None:
+                self.monitor.on_iteration_end()
+                if step_grad_norm is not None:
+                    self.monitor.record_grad_norm(step_grad_norm)
+                lr_now = self.optimizer.param_groups[0]["lr"]
+                iter_metrics = self.monitor.iter_metrics(
+                    iter_idx=i,
+                    loss_value=float(loss.detach().float().item()) if loss_finite else float("nan"),
+                    lr=lr_now,
+                    samples_per_iter=images.shape[0],
+                )
+                extra_amp = amp_scaler_state(self.scaler)
+                if iter_metrics is not None:
+                    iter_metrics.update({f"amp/{k}": v for k, v in extra_amp.items()})
+                    if self.metric_logger is not None:
+                        self.metric_logger.log(iter_metrics, epoch=epoch)
+                    if self.tb_logger is not None:
+                        self.tb_logger.log(iter_metrics, step=i + 1 + epoch * max(n_batches, 1))
 
-            if self.rank == 0 and (i == 0 or (i + 1) % self.accumulate_grad_batches == 0 or (i + 1) == n_batches):
+            if loss_finite:
+                loss_val = loss.item()
+                total_loss += loss_val
+
+            if self.rank == 0 and loss_finite and (i == 0 or (i + 1) % self.accumulate_grad_batches == 0 or (i + 1) == n_batches):
                 mem = f"{torch.cuda.memory_reserved() / 1E9:.2f}G" if torch.cuda.is_available() else "0G"
                 region_l = float(loss_parts.get("region", 0.0))
                 bnd_l = float(loss_parts.get("boundary", 0.0))
@@ -534,6 +823,8 @@ class BaseTrainer:
                     "bnd": f"{bnd_l:.3f}",
                     "cldice": f"{cldice_l:.3f}",
                 })
+            elif self.rank == 0 and not loss_finite:
+                iterator.set_postfix({"loss": "NaN/Inf (skipped)"})
 
         return total_loss / max(n_batches, 1)
 
@@ -684,18 +975,27 @@ class BaseTrainer:
 
         raw_model = self.model.module if self.use_ddp else self.model
 
-        save_checkpoint(
-            model=raw_model,
-            optimizer=self.optimizer,
-            epoch=epoch,
-            loss=loss,
-            filepath=str(self.checkpoint_dir / "last.pt"),
+        shared_kwargs = dict(
             ema_model=self.ema,
             scheduler=self.scheduler,
             scaler=self.scaler,
             model_name=self.model_name,
             num_classes=self.num_classes,
             class_names=self.class_names,
+            rng_states=get_rng_states(self.device),
+            config=self._resolved_config_dict(),
+            history=self.history,
+            best_metrics=self.best_metrics,
+            best_epoch=self.best_epoch,
+        )
+
+        save_checkpoint(
+            model=raw_model,
+            optimizer=self.optimizer,
+            epoch=epoch,
+            loss=loss,
+            filepath=str(self.checkpoint_dir / "last.pt"),
+            **shared_kwargs,
         )
 
         if is_best:
@@ -705,12 +1005,7 @@ class BaseTrainer:
                 epoch=epoch,
                 loss=loss,
                 filepath=str(self.checkpoint_dir / "best.pt"),
-                ema_model=self.ema,
-                scheduler=self.scheduler,
-                scaler=self.scaler,
-                model_name=self.model_name,
-                num_classes=self.num_classes,
-                class_names=self.class_names,
+                **shared_kwargs,
             )
 
         if (epoch + 1) % self.save_interval == 0:
@@ -720,12 +1015,7 @@ class BaseTrainer:
                 epoch=epoch,
                 loss=loss,
                 filepath=str(self.checkpoint_dir / f"epoch_{epoch + 1}.pt"),
-                ema_model=self.ema,
-                scheduler=self.scheduler,
-                scaler=self.scaler,
-                model_name=self.model_name,
-                num_classes=self.num_classes,
-                class_names=self.class_names,
+                **shared_kwargs,
             )
 
     def train(self):
@@ -754,6 +1044,30 @@ class BaseTrainer:
                 self.history["cldice"].append(metrics.get("cldice", 0.0))
                 self.history["lr"].append(lr_now)
 
+                # Structured epoch logging (JSONL + CSV + TensorBoard)
+                if self.monitor is not None and self.metric_logger is not None:
+                    epoch_record = self.monitor.epoch_metrics(
+                        epoch=epoch,
+                        total_epochs=self.epochs,
+                        train_loss=train_loss,
+                        val_metrics=metrics,
+                        lr=lr_now,
+                        n_train_iters=len(self.train_loader),
+                        extra=amp_scaler_state(self.scaler),
+                    )
+                    self.metric_logger.set_epoch(epoch)
+                    self.metric_logger.log(epoch_record)
+                    if self.tb_logger is not None:
+                        self.tb_logger.log(epoch_record, step=epoch + 1)
+
+                # Persist history after every epoch for crash resilience
+                try:
+                    import json as _json
+                    with open(self.checkpoint_dir / "history.json", "w", encoding="utf-8") as hf:
+                        _json.dump(self.history, hf)
+                except Exception:
+                    pass
+
                 self._plot_results()
 
             is_best = eval_loss < self.best_loss
@@ -776,6 +1090,25 @@ class BaseTrainer:
 
         if self.rank == 0:
             self._export_results_summary()
+            if self.tb_logger is not None:
+                self.tb_logger.close()
+            if self.experiment is not None:
+                try:
+                    finalize_experiment(
+                        self.experiment,
+                        best_metrics={
+                            "best_epoch": self.best_epoch,
+                            "best_loss": self.best_loss,
+                            "metrics": self.best_metrics,
+                        },
+                        history_path=self.checkpoint_dir / "history.json",
+                        checkpoint_refs={
+                            "last": str(self.checkpoint_dir / "last.pt"),
+                            "best": str(self.checkpoint_dir / "best.pt"),
+                        },
+                    )
+                except Exception as e:
+                    print(f"[Experiment] Failed to finalize experiment metadata: {e}")
 
         if self.use_ddp:
             dist.destroy_process_group()

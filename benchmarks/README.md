@@ -10,13 +10,13 @@ All baselines share the **exact same unified training, validation, and predictio
 
 | Model Key | Class | Paradigm | Params |
 | :--- | :--- | :--- | :---: |
-| `unet` | [`UNet`](file:///e:/GithubProjects/segres/benchmarks/unet.py) | Encoder-Decoder Skip Connections (Ronneberger et al., MICCAI 2015) | 17.26 M |
-| `dlinknet` | [`DLinkNet`](file:///e:/GithubProjects/segres/benchmarks/dlinknet.py) | ResNet-34 + Central Dilated Linkage (Zhou et al., CVPR 2018) | 26.24 M |
-| `csnet` | [`CSNet`](file:///e:/GithubProjects/segres/benchmarks/csnet.py) | 1D Spatial & Channel Strip Attention (Mou et al., MICCAI 2019) | 15.08 M |
-| `bisenetv2` | [`BiSeNetV2`](file:///e:/GithubProjects/segres/benchmarks/bisenetv2.py) | Bilateral Spatial & Semantic Streams (Yu et al., IJCV 2021) | 3.42 M |
-| `ddrnet` | [`DDRNet`](file:///e:/GithubProjects/segres/benchmarks/ddrnet.py) | Deep Dual-Resolution Bilateral with DAPPM (Hong et al., 2021) | 5.68M / 20.14M |
-| `pidnet` | [`PIDNet`](file:///e:/GithubProjects/segres/benchmarks/pidnet.py) | Three-Branch PID Controller with Pag & Bag (Xu et al., CVPR 2023) | 7.62M / 14.23M |
-| `segformer` | [`SegFormer`](file:///e:/GithubProjects/segres/benchmarks/segformer.py) | Hierarchical Mix Transformer + All-MLP Decoder (Xie et al., NeurIPS 2021) | 3.75M / 13.68M |
+| `unet` | `UNet` (`benchmarks/unet.py`) | Encoder-Decoder Skip Connections (Ronneberger et al., MICCAI 2015) | 17.26 M |
+| `dlinknet` | `DLinkNet` (`benchmarks/dlinknet.py`) | ResNet-34 + Central Dilated Linkage (Zhou et al., CVPR 2018) | 26.24 M |
+| `csnet` | `CSNet` (`benchmarks/csnet.py`) | 1D Spatial & Channel Strip Attention (Mou et al., MICCAI 2019) | 15.08 M |
+| `bisenetv2` | `BiSeNetV2` (`benchmarks/bisenetv2.py`) | Bilateral Spatial & Semantic Streams (Yu et al., IJCV 2021) | 3.42 M |
+| `ddrnet` | `DDRNet` (`benchmarks/ddrnet.py`) | Deep Dual-Resolution Bilateral with DAPPM (Hong et al., 2021) | 5.68M / 20.14M |
+| `pidnet` | `PIDNet` (`benchmarks/pidnet.py`) | Three-Branch PID Controller with Pag & Bag (Xu et al., CVPR 2023) | 7.62M / 14.23M |
+| `segformer` | `SegFormer` (`benchmarks/segformer.py`) | Hierarchical Mix Transformer + All-MLP Decoder (Xie et al., NeurIPS 2021) | 3.75M / 13.68M |
 
 ---
 
@@ -52,7 +52,7 @@ python cli.py train --model segformer --data "/path/to/dataset" --epochs 50 --im
 python cli.py train --model soar --data "/path/to/dataset" --epochs 50 --imgsz 1024 --device cuda --amp
 ```
 
-*(Note: Model-first syntax like `python cli.py unet train ...` and `python benchmark_cli.py unet train ...` are also supported for 100% backwards compatibility.)*
+*(Note: Model-first syntax like `python cli.py unet train ...` is also supported.)*
 
 ---
 

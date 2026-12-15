@@ -21,7 +21,7 @@ def prepare_magfilo(
     Creates:
       - output_dir/train.txt: List of absolute paths for training images
       - output_dir/val.txt: List of absolute paths for validation images
-      - output_dir/magfilo.yaml: Standardized dataset configuration for benchmark_cli.py
+      - output_dir/magfilo.yaml: Standardized dataset configuration for cli.py
     """
     dataset_path = Path(dataset_dir).resolve()
     out_path = Path(output_dir).resolve()

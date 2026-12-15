@@ -71,6 +71,9 @@ class DeviceSelectionTests(unittest.TestCase):
     def test_trainer_announces_cuda_fallback_at_startup(self):
         dataset_config = SimpleNamespace(root_path=Path("."), nc=1, names={0: "class_0"})
         setup_methods = (
+            "_apply_seed",
+            "_setup_experiment",
+            "_setup_monitoring",
             "_setup_directories",
             "_setup_model",
             "_setup_optimizer",

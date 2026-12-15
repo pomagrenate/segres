@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from typing import Tuple, Optional, Callable, Dict, Any
+from typing import Tuple, Optional, Dict, Any
 
-from .preprocess_config import PreprocessConfig, CanonicalConfig, GeometricConfig, AppearanceConfig
+from .preprocess_config import PreprocessConfig
 
 
 class BasePreprocessor:
@@ -101,37 +101,6 @@ class Resize(BasePreprocessor):
         resized = cv2.resize(img, self.size, interpolation=self.interpolation)
         meta = {'resize': True, 'target_size': self.size, 'original_shape': img.shape[:2]}
         return resized, None, meta
-
-
-class PadToSize(BasePreprocessor):
-    """Pad image to target size while maintaining aspect ratio (geometric transform)."""
-    
-    def __init__(self, size: Tuple[int, int] = (1024, 1024), mode: str = 'constant', value: float = 0.0):
-        self.size = size
-        self.mode = mode
-        self.value = value
-    
-    def __call__(self, img: np.ndarray) -> Tuple[np.ndarray, Optional[np.ndarray], Dict[str, Any]]:
-        h, w = img.shape[-2:]
-        target_h, target_w = self.size
-        
-        pad_h = max(0, target_h - h)
-        pad_w = max(0, target_w - w)
-        
-        if img.ndim == 3:
-            padding = ((0, 0), (0, pad_h), (0, pad_w))
-        else:
-            padding = ((0, pad_h), (0, pad_w))
-        
-        padded = np.pad(img, padding, mode=self.mode, constant_values=self.value)
-        valid_mask = np.ones_like(padded)
-        if pad_h > 0:
-            valid_mask[..., -pad_h:, :] = 0
-        if pad_w > 0:
-            valid_mask[..., :, -pad_w:] = 0
-        
-        meta = {'pad': True, 'target_size': self.size, 'padding': (pad_h, pad_w)}
-        return padded, valid_mask, meta
 
 
 class LetterBox(BasePreprocessor):
@@ -470,54 +439,6 @@ def build_preprocessor_from_config(config: PreprocessConfig) -> ComposePreproces
             transforms.append(Resize(size=config.geometric.target_size))
     
     return ComposePreprocess(transforms)
-
-
-def get_training_preprocessor(img_size: Tuple[int, int] = (1024, 1024), auto: bool = False) -> ComposePreprocess:
-    """Get standard training preprocessing pipeline with LetterBox.
-    
-    DEPRECATED: Use build_preprocessor_from_config with PreprocessConfig.standard_training()
-    
-    Args:
-        img_size: Target image size (height, width)
-        auto: If True, use minimum rectangle with mod 32 alignment (more efficient)
-    """
-    return ComposePreprocess([
-        Normalize01(percentiles=(1.0, 99.0)),
-        CLAHE(clip_limit=2.5, tile_grid_size=(8, 8)),
-        LetterBox(new_shape=img_size, scaleup=True, center=True, auto=auto, padding_value=0.0),
-    ])
-
-
-def get_validation_preprocessor(img_size: Tuple[int, int] = (1024, 1024), auto: bool = True) -> ComposePreprocess:
-    """Get validation preprocessing pipeline with LetterBox (no scaleup for better mAP).
-    
-    DEPRECATED: Use build_preprocessor_from_config with PreprocessConfig.standard_validation()
-    
-    Args:
-        img_size: Target image size (height, width)
-        auto: If True, use minimum rectangle with mod 32 alignment (more efficient, default)
-    """
-    return ComposePreprocess([
-        Normalize01(percentiles=(1.0, 99.0)),
-        CLAHE(clip_limit=2.5, tile_grid_size=(8, 8)),
-        LetterBox(new_shape=img_size, scaleup=False, center=True, auto=auto, padding_value=0.0),
-    ])
-
-
-def get_inference_preprocessor(img_size: Tuple[int, int] = (1024, 1024), auto: bool = True) -> ComposePreprocess:
-    """Get inference preprocessing pipeline with LetterBox.
-    
-    DEPRECATED: Use build_preprocessor_from_config with PreprocessConfig.standard_validation()
-    
-    Args:
-        img_size: Target image size (height, width)
-        auto: If True, use minimum rectangle with mod 32 alignment (more efficient, default)
-    """
-    return ComposePreprocess([
-        Normalize01(percentiles=(1.0, 99.0)),
-        CLAHE(clip_limit=2.5, tile_grid_size=(8, 8)),
-        LetterBox(new_shape=img_size, scaleup=True, center=True, auto=auto, padding_value=0.0),
-    ])
 
 
 def get_mask_preprocessor(img_size: Tuple[int, int] = (1024, 1024), auto: bool = False, scaleup: bool = True) -> LetterBoxMask:

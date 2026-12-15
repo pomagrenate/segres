@@ -4,7 +4,7 @@ import torch
 import torch.nn as nn
 from typing import Optional, Dict, Any, List, Tuple, Union
 from .base import BaseLoss
-from .region import DiceBCELoss, DiceFocalLoss, BCELoss, DiceLoss, FocalLoss, TverskyLoss, FocalTverskyLoss
+from .region import DiceBCELoss, DiceFocalLoss, DiceLoss, FocalLoss, TverskyLoss, FocalTverskyLoss
 from .boundary import BoundaryBCELoss, BoundaryDiceLoss, BoundaryDistLoss
 from .structure import CLDiceLoss, SkeletonLoss
 

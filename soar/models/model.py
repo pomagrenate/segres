@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -191,10 +190,6 @@ class SegmentationModel(nn.Module):
             self.yaml = deepcopy(cfg)
         else:
             cfg_path = Path(cfg)
-            if not cfg_path.exists():
-                alt = Path(str(cfg).replace("cfg/", "configs/")) if "cfg/" in str(cfg) else Path(str(cfg).replace("configs/", "cfg/"))
-                if alt.exists():
-                    cfg_path = alt
             with open(cfg_path, "r", encoding="utf-8") as fh:
                 self.yaml = yaml.safe_load(fh)
 
